@@ -1,0 +1,18 @@
+[Unit]
+Description=Jetson Whisper API - Speech-to-Text with CUDA
+After=network.target
+
+[Service]
+Type=simple
+User=tronics
+WorkingDirectory=/home/tronics/jetson-whisper-api
+Environment=WHISPER_CPP_BIN=/home/tronics/whisper.cpp/build/bin/whisper-cli
+Environment=WHISPER_MODEL=/home/tronics/jetson-whisper-api/models/ggml-base.bin
+Environment=HOST=0.0.0.0
+Environment=PORT=8080
+ExecStart=/home/tronics/jetson-whisper-api/venv/bin/python app.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Jetson Whisper API - Transcripción</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+            background: #0d1117;
+            color: #c9d1d9;
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 2rem;
+        }
+        .container { max-width: 800px; width: 100%; }
+        h1 {
+            font-size: 1.8rem;
+            margin-bottom: 0.3rem;
+            background: linear-gradient(135deg, #76B900, #00A3E0);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+        .subtitle { color: #8b949e; margin-bottom: 2rem; font-size: 0.95rem; }
+        
+        .status-bar {
+            display: flex;
+            gap: 1rem;
+            margin-bottom: 1.5rem;
+            font-size: 0.8rem;
+        }
+        .status-dot {
+            width: 8px; height: 8px; border-radius: 50%;
+            display: inline-block; margin-right: 4px;
+        }
+        .status-dot.ok { background: #3fb950; }
+        .status-dot.err { background: #f85149; }
+        
+        .card {
+            background: #161b22;
+            border: 1px solid #30363d;
+            border-radius: 12px;
+            padding: 1.5rem;
+            margin-bottom: 1.5rem;
+        }
+        
+        .controls {
+            display: flex;
+            gap: 0.8rem;
+            align-items: center;
+            flex-wrap: wrap;
+        }
+        
+        button {
+            padding: 0.7rem 1.5rem;
+            border: none;
+            border-radius: 8px;
+            font-size: 0.95rem;
+            cursor: pointer;
+            transition: all 0.2s;
+            font-weight: 600;
+        }
+        .btn-record {
+            background: #da3633;
+            color: white;
+        }
+        .btn-record.recording {
+            background: #f85149;
+            animation: pulse 1.5s infinite;
+        }
+        .btn-stop {
+            background: #30363d;
+            color: #c9d1d9;
+        }
+        .btn-upload {
+            background: #238636;
+            color: white;
+        }
+        .btn-clear {
+            background: transparent;
+            color: #8b949e;
+            border: 1px solid #30363d;
+        }
+        button:disabled { opacity: 0.5; cursor: not-allowed; }
+        button:hover:not(:disabled) { filter: brightness(1.1); }
+        
+        @keyframes pulse {
+            0%, 100% { box-shadow: 0 0 0 0 rgba(248,81,73,0.4); }
+            50% { box-shadow: 0 0 0 12px rgba(248,81,73,0); }
+        }
+        
+        select, input[type="file"] {
+            padding: 0.5rem 0.8rem;
+            background: #0d1117;
+            border: 1px solid #30363d;
+            border-radius: 6px;
+            color: #c9d1d9;
+            font-size: 0.85rem;
+        }
+        
+        .result-area {
+            margin-top: 1rem;
+        }
+        .result-area textarea {
+            width: 100%;
+            min-height: 120px;
+            background: #0d1117;
+            border: 1px solid #30363d;
+            border-radius: 8px;
+            color: #c9d1d9;
+            padding: 1rem;
+            font-size: 1rem;
+            resize: vertical;
+            font-family: inherit;
+            line-height: 1.5;
+        }
+        .result-area textarea:focus { outline: none; border-color: #58a6ff; }
+        
+        .timer {
+            font-size: 2rem;
+            font-weight: 700;
+            color: #f85149;
+            font-variant-numeric: tabular-nums;
+        }
+        
+        .info-row {
+            display: flex;
+            justify-content: space-between;
+            margin-top: 0.5rem;
+            font-size: 0.8rem;
+            color: #8b949e;
+        }
+        
+        .loading {
+            display: none;
+            align-items: center;
+            gap: 0.5rem;
+            margin-top: 1rem;
+            color: #58a6ff;
+        }
+        .loading.active { display: flex; }
+        .spinner {
+            width: 18px; height: 18px;
+            border: 2px solid #30363d;
+            border-top-color: #58a6ff;
+            border-radius: 50%;
+            animation: spin 0.8s linear infinite;
+        }
+        @keyframes spin { to { transform: rotate(360deg); } }
+        
+        .drop-zone {
+            border: 2px dashed #30363d;
+            border-radius: 8px;
+            padding: 2rem;
+            text-align: center;
+            color: #8b949e;
+            margin-top: 1rem;
+            transition: all 0.2s;
+        }
+        .drop-zone.dragover {
+            border-color: #58a6ff;
+            background: rgba(88,166,255,0.05);
+        }
+        
+        #fileInput { display: none; }
+        
+        .api-docs {
+            margin-top: 2rem;
+            padding: 1rem;
+            background: #0d1117;
+            border-radius: 8px;
+            font-family: 'SF Mono', monospace;
+            font-size: 0.8rem;
+            color: #8b949e;
+        }
+        .api-docs code { color: #79c0ff; }
+    </style>
+</head>
+<body>
+<div class="container">
+    <h1>🎙️ Jetson Whisper API</h1>
+    <p class="subtitle">Transcripción de voz en tiempo real — NVIDIA Jetson Orin + CUDA</p>
+    
+    <div class="status-bar" id="statusBar">
+        <span><span class="status-dot" id="dotCpp"></span> whisper.cpp</span>
+        <span><span class="status-dot" id="dotModel"></span> Modelo</span>
+        <span><span class="status-dot ok"></span> GPU CUDA</span>
+    </div>
+
+    <div class="card">
+        <h3 style="margin-bottom:1rem;">🎤 Grabar desde el navegador</h3>
+        <div class="controls">
+            <button class="btn-record" id="btnRecord" onclick="startRecording()">⏺ Grabar</button>
+            <button class="btn-stop" id="btnStop" onclick="stopRecording()" disabled>⏹ Detener</button>
+            <span class="timer" id="timer" style="display:none;">0:00</span>
+            <select id="langSelect">
+                <option value="es">🇪🇸 Español</option>
+                <option value="en">🇺🇸 English</option>
+                <option value="auto">🌍 Auto-detect</option>
+            </select>
+        </div>
+        
+        <div class="loading" id="loading">
+            <div class="spinner"></div>
+            <span>Transcribiendo con GPU...</span>
+        </div>
+        
+        <div class="result-area" id="resultArea" style="display:none;">
+            <textarea id="resultText" placeholder="La transcripción aparecerá aquí..."></textarea>
+            <div class="info-row">
+                <span id="infoTime"></span>
+                <span id="infoDuration"></span>
+                <button class="btn-clear" onclick="clearResult()">Limpiar</button>
+            </div>
+        </div>
+    </div>
+    
+    <div class="card">
+        <h3 style="margin-bottom:1rem;">📁 Subir archivo de audio</h3>
+        <div class="drop-zone" id="dropZone" onclick="document.getElementById('fileInput').click()">
+            <p>Arrastrá un archivo de audio acá<br>o hacé click para seleccionar</p>
+            <p style="font-size:0.75rem; margin-top:0.5rem;">WAV, MP3, OGG, FLAC, WebM</p>
+        </div>
+        <input type="file" id="fileInput" accept="audio/*" onchange="uploadFile(this.files[0])">
+        <div class="loading" id="loadingFile">
+            <div class="spinner"></div>
+            <span>Transcribiendo archivo...</span>
+        </div>
+    </div>
+
+    <div class="api-docs">
+        <strong>API Endpoint:</strong><br>
+        <code>POST /api/transcribe</code> — Form-data: <code>file</code> (audio), <code>language</code> (es/en/auto)<br>
+        <code>GET /api/status</code> — Estado del servicio<br><br>
+        <strong>Ejemplo curl:</strong><br>
+        <code>curl -X POST http://jetson:8080/api/transcribe -F "file=@audio.wav" -F "language=es"</code>
+    </div>
+</div>
+
+<script>
+let mediaRecorder = null;
+let audioChunks = [];
+let recordingTimer = null;
+let recordingSeconds = 0;
+let audioBlob = null;
+
+// Check status on load
+fetch('/api/status').then(r => r.json()).then(d => {
+    document.getElementById('dotCpp').className = 'status-dot ' + (d.whisper_cpp ? 'ok' : 'err');
+    document.getElementById('dotModel').className = 'status-dot ' + (d.model ? 'ok' : 'err');
+});
+
+async function startRecording() {
+    try {
+        const stream = await navigator.mediaDevices.getUserMedia({ 
+            audio: { sampleRate: 16000, channelCount: 1, echoCancellation: true } 
+        });
+        
+        // Use WebM/Opus which is widely supported, we'll convert server-side
+        mediaRecorder = new MediaRecorder(stream, { mimeType: 'audio/webm;codecs=opus' });
+        audioChunks = [];
+        
+        mediaRecorder.ondataavailable = (e) => {
+            if (e.data.size > 0) audioChunks.push(e.data);
+        };
+        
+        mediaRecorder.onstop = async () => {
+            stream.getTracks().forEach(t => t.stop());
+            audioBlob = new Blob(audioChunks, { type: 'audio/webm' });
+            await transcribeBlob(audioBlob, 'webm');
+        };
+        
+        mediaRecorder.start(1000); // Collect every second
+        
+        // UI updates
+        document.getElementById('btnRecord').classList.add('recording');
+        document.getElementById('btnRecord').disabled = true;
+        document.getElementById('btnStop').disabled = false;
+        document.getElementById('timer').style.display = 'inline';
+        recordingSeconds = 0;
+        recordingTimer = setInterval(() => {
+            recordingSeconds++;
+            const m = Math.floor(recordingSeconds / 60);
+            const s = recordingSeconds % 60;
+            document.getElementById('timer').textContent = `${m}:${s.toString().padStart(2, '0')}`;
+        }, 1000);
+        
+    } catch (err) {
+        alert('No se pudo acceder al micrófono: ' + err.message);
+    }
+}
+
+function stopRecording() {
+    if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+        mediaRecorder.stop();
+    }
+    clearInterval(recordingTimer);
+    document.getElementById('btnRecord').classList.remove('recording');
+    document.getElementById('btnRecord').disabled = false;
+    document.getElementById('btnStop').disabled = true;
+}
+
+async function transcribeBlob(blob, ext) {
+    const lang = document.getElementById('langSelect').value;
+    const formData = new FormData();
+    formData.append('file', blob, `recording.${ext}`);
+    
+    document.getElementById('loading').classList.add('active');
+    document.getElementById('resultArea').style.display = 'block';
+    
+    try {
+        const resp = await fetch(`/api/transcribe?language=${lang}`, {
+            method: 'POST',
+            body: formData
+        });
+        const data = await resp.json();
+        
+        document.getElementById('resultText').value = data.text || '(sin resultado)';
+        document.getElementById('infoTime').textContent = `⏱ ${data.processing_time_seconds}s`;
+        document.getElementById('infoDuration').textContent = `Duración grabación: ${recordingSeconds}s`;
+    } catch (err) {
+        document.getElementById('resultText').value = 'Error: ' + err.message;
+    } finally {
+        document.getElementById('loading').classList.remove('active');
+        document.getElementById('timer').style.display = 'none';
+    }
+}
+
+async function uploadFile(file) {
+    if (!file) return;
+    const lang = document.getElementById('langSelect').value;
+    const formData = new FormData();
+    formData.append('file', file);
+    
+    document.getElementById('loadingFile').classList.add('active');
+    document.getElementById('resultArea').style.display = 'block';
+    
+    try {
+        const resp = await fetch(`/api/transcribe?language=${lang}`, {
+            method: 'POST',
+            body: formData
+        });
+        const data = await resp.json();
+        
+        document.getElementById('resultText').value = data.text || '(sin resultado)';
+        document.getElementById('infoTime').textContent = `⏱ ${data.processing_time_seconds}s`;
+    } catch (err) {
+        document.getElementById('resultText').value = 'Error: ' + err.message;
+    } finally {
+        document.getElementById('loadingFile').classList.remove('active');
+    }
+}
+
+function clearResult() {
+    document.getElementById('resultText').value = '';
+    document.getElementById('resultArea').style.display = 'none';
+}
+
+// Drag and drop
+const dropZone = document.getElementById('dropZone');
+dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('dragover'); });
+dropZone.addEventListener('dragleave', () => { dropZone.classList.remove('dragover'); });
+dropZone.addEventListener('drop', (e) => {
+    e.preventDefault();
+    dropZone.classList.remove('dragover');
+    if (e.dataTransfer.files.length) uploadFile(e.dataTransfer.files[0]);
+});
+</script>
+</body>
+</html>
