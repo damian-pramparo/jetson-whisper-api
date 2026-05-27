@@ -201,6 +201,13 @@
                 <option value="en">🇺🇸 English</option>
                 <option value="auto">🌍 Auto-detect</option>
             </select>
+            <select id="modelSelect">
+                <option value="base">📦 base (rápido)</option>
+                <option value="small">📦 small (mejor)</option>
+                <option value="tiny">📦 tiny (ultra rápido)</option>
+                <option value="base.en">📦 base.en (EN only)</option>
+                <option value="small.en">📦 small.en (EN only)</option>
+            </select>
         </div>
         
         <div class="loading" id="loading">
@@ -305,6 +312,7 @@ function stopRecording() {
 
 async function transcribeBlob(blob, ext) {
     const lang = document.getElementById('langSelect').value;
+    const model = document.getElementById('modelSelect').value;
     const formData = new FormData();
     formData.append('file', blob, `recording.${ext}`);
     
@@ -312,7 +320,7 @@ async function transcribeBlob(blob, ext) {
     document.getElementById('resultArea').style.display = 'block';
     
     try {
-        const resp = await fetch(`/api/transcribe?language=${lang}`, {
+        const resp = await fetch(`/api/transcribe?language=${lang}&model=${model}`, {
             method: 'POST',
             body: formData
         });
@@ -332,6 +340,7 @@ async function transcribeBlob(blob, ext) {
 async function uploadFile(file) {
     if (!file) return;
     const lang = document.getElementById('langSelect').value;
+    const model = document.getElementById('modelSelect').value;
     const formData = new FormData();
     formData.append('file', file);
     
@@ -339,7 +348,7 @@ async function uploadFile(file) {
     document.getElementById('resultArea').style.display = 'block';
     
     try {
-        const resp = await fetch(`/api/transcribe?language=${lang}`, {
+        const resp = await fetch(`/api/transcribe?language=${lang}&model=${model}`, {
             method: 'POST',
             body: formData
         });

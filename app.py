@@ -16,14 +16,38 @@ import uvicorn
 
 # Configuration
 WHISPER_CPP_BIN = os.environ.get("WHISPER_CPP_BIN", "/home/tronics/whisper.cpp/build/bin/whisper-cli")
-WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "/home/tronics/jetson-whisper-api/models/ggml-base.bin")
+MODELS_DIR = Path(os.environ.get("MODELS_DIR", "/home/tronics/jetson-whisper-api/models"))
+DEFAULT_MODEL = os.environ.get("DEFAULT_MODEL", "base")
 HOST = os.environ.get("HOST", "0.0.0.0")
 PORT = int(os.environ.get("PORT", "8080"))
+
+# Available models mapping
+MODEL_FILES = {
+    "tiny": "ggml-tiny.bin",
+    "tiny.en": "ggml-tiny.en.bin",
+    "base": "ggml-base.bin",
+    "base.en": "ggml-base.en.bin",
+    "small": "ggml-small.bin",
+    "small.en": "ggml-small.en.bin",
+    "medium": "ggml-medium.bin",
+    "medium.en": "ggml-medium.en.bin",
+}
 
 app = FastAPI(title="Jetson Whisper API", version="1.0.0")
 
 # Serve static files
 app.mount("/static", StaticFiles(directory=str(Path(__file__).parent / "static")), name="static")
+
+
+def get_model_path(model_name: str) -> Path:
+    """Get model file path and verify it exists"""
+    filename = MODEL_FILES.get(model_name)
+    if not filename:
+        raise HTTPException(status_code=400, detail=f"Unknown model '{model_name}'. Available: {list(MODEL_FILES.keys())}")
+    path = MODELS_DIR / filename
+    if not path.exists():
+        raise HTTPException(status_code=404, detail=f"Model file not found: {path}. Run download-model.sh {model_name}")
+    return path
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -37,6 +61,7 @@ async def index():
 async def transcribe(
     file: UploadFile = File(...),
     language: str = Query(default="es", description="Language code (es, en, auto)"),
+    model: str = Query(default=DEFAULT_MODEL, description="Model: tiny, base, small, medium (+ .en variants)"),
 ):
     """
     Transcribe an audio file using whisper.cpp with CUDA acceleration.
@@ -46,8 +71,8 @@ async def transcribe(
     """
     if not Path(WHISPER_CPP_BIN).exists():
         raise HTTPException(status_code=500, detail=f"whisper-cli not found at {WHISPER_CPP_BIN}")
-    if not Path(WHISPER_MODEL).exists():
-        raise HTTPException(status_code=500, detail=f"Model not found at {WHISPER_MODEL}. Run download-model.sh first.")
+    
+    model_path = get_model_path(model)
 
     # Save uploaded file to temp
     suffix = Path(file.filename).suffix if file.filename else ".wav"
@@ -80,18 +105,16 @@ async def transcribe(
         
         cmd = [
             WHISPER_CPP_BIN,
-            "-m", WHISPER_MODEL,
+            "-m", str(model_path),
             "-f", wav_path,
             "--output-json",
             "--output-file", out_base,
-            "--no-timestamps",
         ]
         
         if language != "auto":
             cmd.extend(["-l", language])
         else:
-            cmd.append("-l")
-            cmd.append("auto")
+            cmd.extend(["-l", "auto"])
         
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
         elapsed = time.time() - t0
@@ -107,8 +130,6 @@ async def transcribe(
                 with open(json_out_path) as f:
                     data = json.load(f)
                 
-                # whisper.cpp JSON format: { "transcription": [ { "text": "...", "timestamps": {...} } ] }
-                # Or: { "transcription": [ { "text": "..." } ] }  in newer versions
                 trans_list = data.get("transcription", [])
                 for seg in trans_list:
                     text = seg.get("text", "").strip()
@@ -120,35 +141,35 @@ async def transcribe(
                             "text": text
                         })
                 transcription = " ".join(s["text"] for s in segments).strip()
-            except (json.JSONDecodeError, KeyError) as e:
+            except (json.JSONDecodeError, KeyError):
                 pass
         
-        # Fallback: parse stdout for the transcription text
+        # Fallback: parse stdout
         if not transcription and result.stdout:
             lines = result.stdout.strip().split("\n")
-            # whisper-cli prints the text after loading info
-            # Lines with actual transcribed text (skip model loading logs)
             text_lines = []
             capture = False
             for line in lines:
-                if "[" in line and "]" in line:
-                    # This looks like a timestamp segment [00:00:00.000 --> 00:00:xx.xxx]  text
-                    text_part = line.split("]", 1)[-1].strip() if "]" in line else ""
-                    if text_part:
-                        text_lines.append(text_part)
-                        capture = True
-                elif capture and line.strip():
-                    text_lines.append(line.strip())
+                # Look for transcription lines (timestamp segments or plain text after model loading)
+                stripped = line.strip()
+                if stripped and not stripped.startswith(("whisper_", "ggml_", "main:", "system_info:", "Device", "Encode")):
+                    if "[" in stripped and "]" in stripped:
+                        text_part = stripped.split("]", 1)[-1].strip()
+                        if text_part:
+                            text_lines.append(text_part)
+                            capture = True
+                    elif capture and stripped:
+                        text_lines.append(stripped)
             transcription = " ".join(text_lines).strip()
         
         if not transcription:
-            # Last resort: return whatever stdout we got
-            transcription = result.stdout.strip() if result.stdout.strip() else "(no transcription produced)"
+            transcription = "(no transcription produced)"
         
         response = {
             "text": transcription,
             "segments": segments,
             "language": detected_lang,
+            "model": model,
             "processing_time_seconds": round(elapsed, 2),
             "status": "ok" if result.returncode == 0 else "error",
         }
@@ -163,7 +184,6 @@ async def transcribe(
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Transcription error: {str(e)}")
     finally:
-        # Cleanup temp files
         for p in [wav_path, out_base + ".json"]:
             try:
                 os.unlink(p)
@@ -173,18 +193,32 @@ async def transcribe(
 
 @app.get("/api/status")
 async def status():
-    """Check if whisper.cpp and model are available"""
+    """Check service status, available models, and GPU info"""
+    available_models = []
+    for name, filename in MODEL_FILES.items():
+        path = MODELS_DIR / filename
+        available_models.append({
+            "name": name,
+            "available": path.exists(),
+            "size_mb": round(path.stat().st_size / 1024 / 1024, 1) if path.exists() else None,
+        })
+    
     return {
         "whisper_cpp": Path(WHISPER_CPP_BIN).exists(),
-        "model": Path(WHISPER_MODEL).exists(),
-        "model_path": WHISPER_MODEL,
+        "models_dir": str(MODELS_DIR),
+        "default_model": DEFAULT_MODEL,
+        "models": available_models,
         "gpu": "NVIDIA Jetson Orin (CUDA 12.6)",
-        "status": "ready" if Path(WHISPER_CPP_BIN).exists() and Path(WHISPER_MODEL).exists() else "not_ready",
+        "status": "ready" if Path(WHISPER_CPP_BIN).exists() else "not_ready",
     }
 
 
 if __name__ == "__main__":
     print(f"🎙️  Jetson Whisper API starting on {HOST}:{PORT}")
     print(f"   whisper-cli: {WHISPER_CPP_BIN} ({'✅' if Path(WHISPER_CPP_BIN).exists() else '❌'})")
-    print(f"   model: {WHISPER_MODEL} ({'✅' if Path(WHISPER_MODEL).exists() else '❌'})")
+    print(f"   models dir: {MODELS_DIR}")
+    print(f"   default model: {DEFAULT_MODEL}")
+    for name, filename in MODEL_FILES.items():
+        path = MODELS_DIR / filename
+        print(f"   {name}: {'✅' if path.exists() else '❌'} {path}")
     uvicorn.run(app, host=HOST, port=PORT)
